@@ -145,18 +145,11 @@ jobs:
 
       # Read from the CLI's local telemetry log, which is written as the run goes, so failed runs
       # report usage too (their last request or so may be missing).
-      - name: Summarize usage and cost
+      - name: Summarize usage
         if: always()
         continue-on-error: true
         run: |
-          # USD per 1M tokens for gemini-3.8-flash, paid standard tier. Thinking is billed as output.
-          # https://ai.google.dev/gemini-api/docs/pricing
-          if [[ "$(date -u +%F)" < "2027-01-01" ]]; then
-            rates='{"input": 0.75, "cached": 0.075, "output": 3.75}'
-          else
-            rates='{"input": 1.50, "cached": 0.15, "output": 7.50}'
-          fi
-          jq -rs --argjson rates "$rates" '
+          jq -rs '
             [ .[] | .attributes? // empty | select(."event.name" == "gemini_cli.api_response") ] as $calls
             | if ($calls | length) == 0 then "### Usage\nNo usage data was recorded for this run."
               else
@@ -168,14 +161,8 @@ jobs:
                 | total("output_token_count") as $output
                 | total("thoughts_token_count") as $thoughts
                 | ([ $calls[].model ] | unique) as $models
-                | (if $models | all(startswith("gemini-3.8-flash"))
-                   then ((($prompt - $cached) * $rates.input + $cached * $rates.cached
-                          + ($output + $thoughts) * $rates.output) / 1000000 * 100 | round) / 100
-                        | "about $\(.)"
-                   else "not estimated (no price for this model)" end) as $cost
                 | [ "### Usage",
                     "| | |", "|---|---|",
-                    "| Estimated cost | \($cost) |",
                     "| Turns | \($turns) of 150 |",
                     "| Model | \($models | join(", ")) |",
                     "| Input tokens (not cached) | \($prompt - $cached) |",

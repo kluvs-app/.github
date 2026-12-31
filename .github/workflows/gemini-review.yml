@@ -54,9 +54,28 @@ jobs:
           ref: refs/pull/${{ inputs.pr_number }}/head
           persist-credentials: false
 
+      # A run that stopped early may have left comments in an unpublished draft.
+      - name: Publish a leftover draft
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+          NOTE: "**Partial review**, left unpublished by an earlier run. It may not cover the whole PR."
+        run: |
+          api="repos/$GITHUB_REPOSITORY/pulls/$PR/reviews"
+          drafts="$(gh api --paginate "$api" --jq '.[] | select(.user.login == "github-actions[bot]" and .state == "PENDING") | .id')"
+          for id in $drafts; do
+            # An empty draft has nothing to save, and would block the next one.
+            if [ "$(gh api "$api/$id/comments" --jq length)" = 0 ]; then
+              gh api -X DELETE "$api/$id" --silent
+            else
+              gh api "$api/$id/events" -f event=COMMENT -f body="$NOTE" --silent
+            fi
+          done
+
       - name: Note the start time
         id: start
-        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+        run: sleep 1 && echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Review
         uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
@@ -107,9 +126,15 @@ jobs:
             2. Before judging the diff, read what it depends on and what depends on it: callers,
                types, helpers, tests and configuration. Follow the conventions in CLAUDE.md, and
                read any files under .claude/rules/ that cover the changed paths.
-            3. Start a pending review with pull_request_review_write (method "create"), add one
-               inline comment per finding with add_comment_to_pending_review, then submit it with
-               pull_request_review_write (method "submit_pending", event "COMMENT").
+            3. As soon as you have the diff, start a pending review with pull_request_review_write
+               (method "create"). Add each finding with add_comment_to_pending_review the moment
+               you confirm it, before looking further: your turns are limited, and only comments
+               already added survive if you run out.
+            4. When done, submit it with pull_request_review_write (method "submit_pending",
+               event "COMMENT").
+
+            Don't spend turns on files a tool generates (lockfiles, database schema JSON,
+            generated types and models) or on binary assets.
 
             What to report:
             - Bugs, security problems, data loss, performance traps and missing handling that you
@@ -143,6 +168,26 @@ jobs:
             exit 1
           fi
 
+      # The job still fails, so the comment gets 👎.
+      - name: Publish the partial review
+        if: failure() || cancelled()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+          NOTE: "**Partial review.** The run stopped before finishing, so it may not cover the whole PR."
+        run: |
+          api="repos/$GITHUB_REPOSITORY/pulls/$PR/reviews"
+          drafts="$(gh api --paginate "$api" --jq '.[] | select(.user.login == "github-actions[bot]" and .state == "PENDING") | .id')"
+          for id in $drafts; do
+            # An empty draft has nothing to save, and would block the next one.
+            if [ "$(gh api "$api/$id/comments" --jq length)" = 0 ]; then
+              gh api -X DELETE "$api/$id" --silent
+            else
+              gh api "$api/$id/events" -f event=COMMENT -f body="$NOTE" --silent
+            fi
+          done
+
       # Read from the CLI's local telemetry log, which is written as the run goes, so failed runs
       # report usage too (their last request or so may be missing).
       - name: Summarize usage
@@ -151,6 +196,7 @@ jobs:
         run: |
           jq -rs '
             [ .[] | .attributes? // empty | select(."event.name" == "gemini_cli.api_response") ] as $calls
+            | [ .[] | .attributes? // empty | select(."event.name" == "gemini_cli.tool_call") ] as $tools
             | if ($calls | length) == 0 then "### Usage\nNo usage data was recorded for this run."
               else
                 def total(k): [ $calls[] | .[k] // 0 ] | add;
@@ -168,7 +214,11 @@ jobs:
                     "| Input tokens (not cached) | \($prompt - $cached) |",
                     "| Cached input tokens | \($cached) |",
                     "| Output tokens | \($output) |",
-                    "| Thinking tokens | \($thoughts) |"
+                    "| Thinking tokens | \($thoughts) |",
+                    "",
+                    "| Tool | Calls | Failed |", "|---|---|---|",
+                    ( $tools | group_by(.function_name) | sort_by(-length)[]
+                      | "| \(.[0].function_name) | \(length) | \([ .[] | select(.success == false) ] | length) |" )
                   ] | join("\n")
               end
           ' .gemini/telemetry.log >> "$GITHUB_STEP_SUMMARY"

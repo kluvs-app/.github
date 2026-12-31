@@ -90,7 +90,7 @@ jobs:
           # tools.core denies everything it does not list, including MCP tools.
           settings: |-
             {
-              "model": { "maxSessionTurns": 100 },
+              "model": { "maxSessionTurns": 150 },
               "telemetry": { "enabled": true, "target": "local", "outfile": ".gemini/telemetry.log", "logPrompts": false },
               "context": { "fileName": ["CLAUDE.md"] },
               "tools": {
@@ -209,7 +209,7 @@ jobs:
                 | ([ $calls[].model ] | unique) as $models
                 | [ "### Usage",
                     "| | |", "|---|---|",
-                    "| Turns | \($turns) of 100 |",
+                    "| Turns | \($turns) of 150 |",
                     "| Model | \($models | join(", ")) |",
                     "| Input tokens (not cached) | \($prompt - $cached) |",
                     "| Cached input tokens | \($cached) |",

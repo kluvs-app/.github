@@ -31,15 +31,12 @@ jobs:
     steps:
       # Reactions on the triggering comment show the run's state. They never decide its result.
       - name: React that the review started
-        id: eyes
         if: github.event.comment.id
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           COMMENT: ${{ github.event.comment.id }}
-        run: |
-          id="$(gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" -f content=eyes --jq .id)"
-          echo "id=$id" >> "$GITHUB_OUTPUT"
+        run: gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" -f content=eyes --silent
 
       # Never run the agent over a fork's files: it holds a paid API key.
       - name: Refuse fork PRs
@@ -74,7 +71,7 @@ jobs:
           # tools.core denies everything it does not list, including MCP tools.
           settings: |-
             {
-              "model": { "maxSessionTurns": 50 },
+              "model": { "maxSessionTurns": 150 },
               "context": { "fileName": ["CLAUDE.md"] },
               "tools": {
                 "core": [
@@ -155,12 +152,3 @@ jobs:
           COMMENT: ${{ github.event.comment.id }}
           REACTION: ${{ job.status == 'success' && '+1' || '-1' }}
         run: gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions" -f content="$REACTION" --silent
-
-      - name: Remove the started reaction
-        if: always() && steps.eyes.outputs.id
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          COMMENT: ${{ github.event.comment.id }}
-          REACTION_ID: ${{ steps.eyes.outputs.id }}
-        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT/reactions/$REACTION_ID" --silent

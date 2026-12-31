@@ -72,6 +72,7 @@ jobs:
           settings: |-
             {
               "model": { "maxSessionTurns": 150 },
+              "telemetry": { "enabled": true, "target": "local", "outfile": ".gemini/telemetry.log", "logPrompts": false },
               "context": { "fileName": ["CLAUDE.md"] },
               "tools": {
                 "core": [
@@ -141,6 +142,36 @@ jobs:
             echo "::error::Gemini finished without posting a review. See the run's Summary."
             exit 1
           fi
+
+      # Read from the CLI's local telemetry log, which is written as the run goes, so failed runs
+      # report usage too (their last request or so may be missing).
+      - name: Summarize usage
+        if: always()
+        continue-on-error: true
+        run: |
+          jq -rs '
+            [ .[] | .attributes? // empty | select(."event.name" == "gemini_cli.api_response") ] as $calls
+            | if ($calls | length) == 0 then "### Usage\nNo usage data was recorded for this run."
+              else
+                def total(k): [ $calls[] | .[k] // 0 ] | add;
+                ([ $calls[] | select(.role == "main") ] | length) as $main
+                | (if $main > 0 then $main else ($calls | length) end) as $turns
+                | total("input_token_count") as $prompt
+                | total("cached_content_token_count") as $cached
+                | total("output_token_count") as $output
+                | total("thoughts_token_count") as $thoughts
+                | ([ $calls[].model ] | unique) as $models
+                | [ "### Usage",
+                    "| | |", "|---|---|",
+                    "| Turns | \($turns) of 150 |",
+                    "| Model | \($models | join(", ")) |",
+                    "| Input tokens (not cached) | \($prompt - $cached) |",
+                    "| Cached input tokens | \($cached) |",
+                    "| Output tokens | \($output) |",
+                    "| Thinking tokens | \($thoughts) |"
+                  ] | join("\n")
+              end
+          ' .gemini/telemetry.log >> "$GITHUB_STEP_SUMMARY"
 
       # 👍 means a review was posted, whatever it found. 👎 means the run failed or timed out.
       # A cancelled run gets neither.
